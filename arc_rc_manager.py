@@ -116,9 +116,12 @@ class Ledger:
         self.lock = threading.RLock()
         self.d = {"session_started": 0.0, "machines": {}, "cohorts": {}}
         try:
-            self.d = json.load(open(path))
-        except Exception:
+            with open(path, encoding="utf-8") as f:
+                self.d = json.load(f)
+        except FileNotFoundError:
             pass
+        except Exception as e:
+            raise SystemExit("ledger unreadable: %s: %s" % (path, e))
         self.d.setdefault("session_started", 0.0)
         self.d.setdefault("machines", {})
         self.d.setdefault("cohorts", {})
@@ -455,6 +458,12 @@ def run_lifecycle(arm, ledger, rec, script, p, prefix="RC", clean_all=False, log
     out["output"] = (iv.get("output") or "")[-3500:]
     if iv.get("error"):
         out["error"] = str(iv.get("error"))[-400:]
+    for _, sv in (secrets or []):
+        sv = str(sv)
+        if len(sv) >= 4:
+            out["output"] = out["output"].replace(sv, "***")
+            if "error" in out:
+                out["error"] = out["error"].replace(sv, "***")
     st = parse_ts(iv.get("startTime"))
     et = parse_ts(iv.get("endTime"))
     metrics = None
