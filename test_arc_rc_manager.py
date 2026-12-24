@@ -81,6 +81,26 @@ check("classify: frozen startTime -> FROZEN",
       m.classify(props("Creating", executionState="Running", startTime="2020-01-01T00:00:00Z"), NOW, P)[0] == "FROZEN")
 check("classify: fresh Creating -> POLL", m.classify(dict(CREATING), NOW, P)[0] == "POLL")
 check("classify: stale Creating -> STARVE", m.classify(dict(CREATING), NOW - 2000, P)[0] == "STARVE")
+check("classify: Succeeded with empty instanceView -> DEGRADED",
+      m.classify(props("Succeeded"), NOW, P)[0] == "DEGRADED")
+
+orig_arg = m.arg_query
+try:
+    m.arg_query = lambda q, subs: [] if q.startswith("name ==") else [{"name": "web10", "id": "id10", "resourceGroup": "rg", "status": "Connected", "location": "eastus"}]
+    try:
+        m.resolve("web1", ["s"])
+        ok = False
+    except SystemExit:
+        ok = True
+    check("resolve: web1 does not match web10", ok)
+finally:
+    m.arg_query = orig_arg
+
+led = fresh_ledger()
+arm_clean = FakeArm(list_value={"value": [{"name": "old1", "properties": {"provisioningState": "Succeeded"}}]})
+existing, nonterm = m.arrival_cleanup(arm_clean, KEY, False, P, log=lambda s: None)
+check("arrival cleanup: terminal leftover deleted once", len(arm_clean.deletes) == 1 and not nonterm)
+sleeps.clear()
 
 def q(*ps):
     return [(200, p) for p in ps]

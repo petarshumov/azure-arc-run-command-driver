@@ -270,6 +270,8 @@ def classify(props, put_ts, p):
             return "DEGRADED", iv
         if ps == "Failed" or ex == "Failed" or (iv.get("exitCode") or 0) != 0:
             return "SCRIPT_FAILED", iv
+        if ps == "Succeeded" and not ((ex == "Succeeded" and iv.get("exitCode") in (0, "0")) or iv.get("startTime")):
+            return "DEGRADED", iv
         return "TERMINAL", iv
     if ps == "Deleting":
         return "EXT_DELETE", iv
@@ -354,13 +356,15 @@ def arrival_cleanup(arm, mid, clean_all, p, log=print):
         ps = props.get("provisioningState") or "?"
         existing.append([nm, ps])
         if ps in TERMINAL_PS:
-            arm.call("delete", arm.rc_url(mid, nm))
             ok = delete_verify(arm, mid, nm, False, p)
             log("CLEANUP|%s|terminal|%s|verified=%d" % (nm, ps, 1 if ok else 0))
+            if not ok:
+                nonterm.append([nm, ps])
         elif clean_all:
-            arm.call("delete", arm.rc_url(mid, nm))
             ok = delete_verify(arm, mid, nm, True, p)
             log("CLEANUP|%s|nonterminal|%s|verified=%d" % (nm, ps, 1 if ok else 0))
+            if not ok:
+                nonterm.append([nm, ps])
         else:
             nonterm.append([nm, ps])
     return existing, nonterm
@@ -420,7 +424,7 @@ def run_lifecycle(arm, ledger, rec, script, p, prefix="RC", clean_all=False, log
             return divert("slot_occupied")
     if sig is None and cname is None:
         cname = ledger.next_name(key, prefix)
-        props = {"source": {"script": script}, "timeoutInSeconds": p.timeout_s, "asyncExecution": False}
+        props = {"source": {"script": script}, "timeoutInSeconds": p.timeout_s, "asyncExecution": True}
         if secrets:
             props["protectedParameters"] = [{"name": n, "value": v} for n, v in secrets]
         body = json.dumps({"location": rec.get("location", "eastus"), "properties": props})
@@ -435,7 +439,7 @@ def run_lifecycle(arm, ledger, rec, script, p, prefix="RC", clean_all=False, log
             rc, resp = arm.call("put", arm.rc_url(mid, cname), body)
         out["put_s"] = round(time.time() - t_put, 1)
         if rc not in (200, 201, 202):
-            ledger.clear_inflight(key)
+            ledger.commit(key, cname, "put_fail", ts=put_ts)
             out["outcome"] = "PUT_FAIL"
             out["rc"] = rc
             out["detail"] = (resp or "")[-300:]
@@ -488,10 +492,16 @@ def arg_query(where, subs):
     return (json.loads(r.stdout or "{}").get("data") or [])
 
 def resolve(name, subs):
-    safe = name.replace("'", "")
+    safe = name.strip().replace("'", "")
+    if not safe or safe == ".":
+        raise SystemExit("resolve failed: empty machine name")
     hits = arg_query("name == '%s'" % safe, subs)
     if not hits:
-        hits = arg_query("name contains '%s'" % safe.split(".")[0], subs)
+        label = safe.split(".")[0]
+        if not label:
+            raise SystemExit("resolve failed: empty machine label")
+        hits = [h for h in arg_query("name contains '%s'" % label, subs)
+                if h.get("name") == label or h.get("name", "").startswith(label + ".")]
     if len(hits) == 1:
         return hits[0]
     raise SystemExit("resolve failed for %s: %d candidates: %s" % (name, len(hits), ", ".join(h["name"] for h in hits[:8])))
@@ -575,14 +585,26 @@ def cmd_fleet(a):
     ledger = Ledger(a.ledger or os.path.join(a.workdir, "arc_budget_ledger.json"), p)
     if a.fresh or not ledger.session_current():
         ledger.new_session()
-    raw = json.load(open(a.targets))
+    with open(a.targets, encoding="utf-8") as f:
+        raw = json.load(f)
     recs = raw.get("data") if isinstance(raw, dict) and "data" in raw else raw
     recs = [r for r in recs if r.get("id")]
+    unique = []
+    seen = set()
+    for r in recs:
+        if r["id"] in seen:
+            continue
+        seen.add(r["id"])
+        unique.append(r)
+    recs = unique
     if a.limit:
         recs = recs[:a.limit]
     if not recs:
         raise SystemExit("no targets")
-    script = open(a.script).read()
+    if a.parallel < 1:
+        raise SystemExit("--parallel must be >= 1")
+    with open(a.script, encoding="utf-8") as f:
+        script = f.read()
     runlog = os.path.join(a.workdir, "run.log")
     rpath = os.path.join(a.workdir, "results.json")
     results = {}
@@ -610,7 +632,7 @@ def cmd_fleet(a):
             except Exception as e:
                 o = {"machine": r["name"], "outcome": "ERROR", "detail": str(e)[:200]}
             with lock:
-                results[r["name"]] = o
+                results[r["id"]] = o
                 done = len(results)
             save()
             logline(runlog, "PROGRESS %d/%d" % (done, len(recs)))
@@ -629,7 +651,7 @@ def cmd_cleanup(a):
     ledger = Ledger(a.ledger or os.path.join(a.workdir, "arc_budget_ledger.json"), Policy())
     rec = fetch_rec(arm, ledger, a.machine, subs)
     p = Policy()
-    existing, nonterm = arrival_cleanup(arm, rec["id"], not a.keep_nonterminal, p, log=print)
+    existing, nonterm = arrival_cleanup(arm, rec["id"], a.force_nonterminal, p, log=print)
     print("REMAINING_NONTERMINAL|" + json.dumps(nonterm))
 
 def cmd_metrics(a):
@@ -688,7 +710,7 @@ def main():
     s3.add_argument("--secret", action="append", default=[], help="protectedParameter NAME=VALUE, repeatable")
     s4 = sub.add_parser("cleanup")
     s4.add_argument("machine")
-    s4.add_argument("--keep-nonterminal", action="store_true")
+    s4.add_argument("--force-nonterminal", action="store_true", help="also delete commands that are not in a terminal state")
     s5 = sub.add_parser("metrics")
     a = ap.parse_args()
     {"status": cmd_status, "run": cmd_run, "fleet": cmd_fleet, "cleanup": cmd_cleanup, "metrics": cmd_metrics}[a.cmd](a)

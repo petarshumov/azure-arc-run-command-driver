@@ -10,7 +10,8 @@ It treats each host as a queue with budget, cooldown and wedge state instead of 
 - Lists existing run commands and cleans terminal leftovers before a new cycle.
 - Uses a fresh command name per cycle, because PUT is create-or-update and a name can collide with a command that is still deleting.
 - Enforces a per-host cooldown, a session cycle budget and cohort wedge supervision.
-- Polls with ramp-up and classifies the result: `OK`, `SCRIPT_FAILED`, `SCRIPT_TIMEOUT`, `FROZEN`, `WEDGE`, `DEGRADED`, `POLL_EXPIRED` or `EXT_DELETED`.
+- Polls with ramp-up and classifies the result: `OK`, `SCRIPT_FAILED`, `SCRIPT_TIMEOUT`, `FROZEN`, `WEDGE`, `DEGRADED`, `POLL_EXPIRED`, `EXT_DELETED` or `GONE`.
+- Sends the ARM PUT with `asyncExecution: true` and polls the instance view, so a long script does not hold the HTTP request open.
 - Deletes and verifies the command after terminal state, including the second-delete path for a stuck command.
 - Records pickup time and runtime per cycle and prints fleet p50/p90/max.
 - Writes an atomic JSON ledger keyed by full ARM resource id.
@@ -32,11 +33,14 @@ python3 arc_rc_manager.py --subs <subscription-id> run <machine-name> \
 python3 arc_rc_manager.py --subs <subscription-id> fleet \
   --targets ./targets.json --script ./check.ps1 --parallel 10 --max-cycles 3
 
-python3 arc_rc_manager.py cleanup <machine-name>
+python3 arc_rc_manager.py --subs <subscription-id> cleanup <machine-name>
+python3 arc_rc_manager.py --subs <subscription-id> cleanup <machine-name> --force-nonterminal
 python3 arc_rc_manager.py --workdir . metrics
 ```
 
-`--targets` accepts a Resource Graph response (`{ "data": [...] }`) or a list of machine records with `name`, `id`, `resourceGroup`, `status`, `location` and `agentVersion`.
+`cleanup` deletes terminal leftovers by default and leaves a running command in place. `--force-nonterminal` is the explicit opt-in to delete a command that is still in flight. `--dry` lists the machine and existing commands without a PUT; it still resolves the machine and writes the local ledger.
+
+`--targets` accepts a Resource Graph response (`{ "data": [...] }`) or a list of machine records with `name`, `id`, `resourceGroup`, `status`, `location` and `agentVersion`. Duplicate resource ids are ignored; fleet results are keyed by full resource id.
 
 The driver is deliberately conservative. A `WEDGE` or `DEGRADED` host is diverted for the session; do not retry it in the same run. A `Running` command past its timeout plus grace is classified as `FROZEN`, not as a handler failure.
 
@@ -46,9 +50,9 @@ The driver is deliberately conservative. A `WEDGE` or `DEGRADED` host is diverte
 python3 test_arc_rc_manager.py
 ```
 
-Last run: `42 checks, 0 failed`.
+Last run: `45 checks, 0 failed`.
 
-The tests use a fake ARM server and a temporary ledger. They cover the state machine, name allocation, cooldown, session budget, wedge supervision, cleanup verification, cached resolution and metrics.
+The tests use a fake ARM server and a temporary ledger. They cover the state machine, name allocation, cleanup verification, cached resolution and metrics. Cooldown, session budget, fleet concurrency and the CLI entry points are not covered by the suite.
 
 ## Field note
 
