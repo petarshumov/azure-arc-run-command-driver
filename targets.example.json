@@ -1,0 +1,12 @@
+{
+  "data": [
+    {
+      "name": "testbox.example.test",
+      "id": "/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/rg-example/providers/Microsoft.HybridCompute/machines/testbox",
+      "resourceGroup": "rg-example",
+      "status": "Connected",
+      "location": "eastus",
+      "agentVersion": "1.70.0"
+    }
+  ]
+}

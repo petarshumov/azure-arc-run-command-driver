@@ -31,7 +31,7 @@ python3 arc_rc_manager.py --subs <subscription-id> run <machine-name> \
   --script ./check.ps1 --timeout 300 --max-cycles 3 --dry
 
 python3 arc_rc_manager.py --subs <subscription-id> fleet \
-  --targets ./targets.json --script ./check.ps1 --parallel 10 --max-cycles 3
+  --targets ./targets.example.json --script ./check.ps1 --parallel 10 --max-cycles 3
 
 python3 arc_rc_manager.py --subs <subscription-id> cleanup <machine-name>
 python3 arc_rc_manager.py --subs <subscription-id> cleanup <machine-name> --force-nonterminal
@@ -40,9 +40,21 @@ python3 arc_rc_manager.py --workdir . metrics
 
 `cleanup` deletes terminal leftovers by default and leaves a running command in place. `--force-nonterminal` is the explicit opt-in to delete a command that is still in flight. `--dry` lists the machine and existing commands without a PUT; it still resolves the machine and writes the local ledger.
 
-`--targets` accepts a Resource Graph response (`{ "data": [...] }`) or a list of machine records with `name`, `id`, `resourceGroup`, `status`, `location` and `agentVersion`. Duplicate resource ids are ignored; fleet results are keyed by full resource id.
+`--targets` accepts a Resource Graph response (`{ "data": [...] }`) or a list of machine records with `name`, `id`, `resourceGroup`, `status`, `location` and `agentVersion`. `targets.example.json` is a synthetic example; replace it with your own. Duplicate resource ids are ignored; fleet results are keyed by full resource id. `check.ps1` in the examples is the PowerShell script you want to run, not a file in this repository.
 
 The driver is deliberately conservative. A `WEDGE` or `DEGRADED` host is diverted for the session; do not retry it in the same run. A `Running` command past its timeout plus grace is classified as `FROZEN`, not as a handler failure.
+
+## Vocabulary
+
+- `WEDGE`: the command is still alive past the timeout and the handler appears stuck; retry is blocked for four hours.
+- `DEGRADED`: the terminal state has no usable evidence, or the handler returned an unknown execution state.
+- `FROZEN`: a `Running` command is past its timeout plus grace.
+- `POLL_EXPIRED`: polling gave up without a terminal state.
+- `EXT_DELETED`: the run-command resource disappeared while polling.
+- `GONE`: the command or machine was already gone when read back.
+- `DIVERT`: the host was not attempted because of status, cohort, retry, cap or slot state.
+
+A session is 24 hours. The default cooldown is 60 seconds, and a per-host session budget is counted from completed cycles. The ledger is `arc_budget_ledger.json` under `--workdir`; `--fresh` starts a new session. The runner needs read/write on `Microsoft.HybridCompute/machines/runCommands` and read on the machine, plus Resource Graph query permission. The signed-in identity is whatever `az account get-access-token` returns; `--dry` still resolves the machine, reads the run-command list and writes the ledger, but performs no PUT or DELETE.
 
 ## Tests
 
@@ -57,3 +69,7 @@ The tests use a fake ARM server and a temporary ledger. They cover the state mac
 ## Field note
 
 The reasoning behind the state model, the poll ramp, the output budget and the wedge signature is in the [field note](https://pshumov.dev/blog/run-command-three-cycle-cliff/).
+
+## License
+
+MIT
