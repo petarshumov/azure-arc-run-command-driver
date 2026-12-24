@@ -10,7 +10,7 @@ It treats each host as a queue with budget, cooldown and wedge state instead of 
 - Lists existing run commands and cleans terminal leftovers before a new cycle.
 - Uses a fresh command name per cycle, because PUT is create-or-update and a name can collide with a command that is still deleting.
 - Enforces a per-host cooldown, a session cycle budget and cohort wedge supervision.
-- Polls with ramp-up and classifies the result: `OK`, `SCRIPT_FAILED`, `SCRIPT_TIMEOUT`, `FROZEN`, `WEDGE`, `DEGRADED`, `POLL_EXPIRED`, `EXT_DELETED` or `GONE`.
+- Polls with ramp-up and classifies the result: `OK`, `SCRIPT_FAILED`, `SCRIPT_TIMEOUT`, `FROZEN`, `WEDGE`, `DEGRADED`, `POLL_EXPIRED`, `EXT_DELETED`, `GONE` or `PUT_FAIL`.
 - Sends the ARM PUT with `asyncExecution: true` and polls the instance view, so a long script does not hold the HTTP request open.
 - Deletes and verifies the command after terminal state, including the second-delete path for a stuck command.
 - Records pickup time and runtime per cycle and prints fleet p50/p90/max.
@@ -42,19 +42,20 @@ python3 arc_rc_manager.py --workdir . metrics
 
 `--targets` accepts a Resource Graph response (`{ "data": [...] }`) or a list of machine records with `name`, `id`, `resourceGroup`, `status`, `location` and `agentVersion`. `targets.example.json` is a synthetic example; replace it with your own. Duplicate resource ids are ignored; fleet results are keyed by full resource id. `check.ps1` in the examples is the PowerShell script you want to run, not a file in this repository.
 
-The driver is deliberately conservative. A `WEDGE` or `DEGRADED` host is diverted for the session; do not retry it in the same run. A `Running` command past its timeout plus grace is classified as `FROZEN`, not as a handler failure.
+The driver is deliberately conservative. A `WEDGE` or `DEGRADED` host has retry blocked for four hours; do not retry it in the same run. A `Running` command past its timeout plus grace is classified as `FROZEN`, not as a handler failure.
 
 ## Vocabulary
 
-- `WEDGE`: the command is still alive past the timeout and the handler appears stuck; retry is blocked for four hours.
+- `WEDGE`: the command stayed without a start time past the wedge window and starvation extension, so the handler never made progress; retry is blocked for four hours.
 - `DEGRADED`: the terminal state has no usable evidence, or the handler returned an unknown execution state.
 - `FROZEN`: a `Running` command is past its timeout plus grace.
 - `POLL_EXPIRED`: polling gave up without a terminal state.
 - `EXT_DELETED`: the run-command resource disappeared while polling.
 - `GONE`: the command or machine was already gone when read back.
+- `PUT_FAIL`: the ARM PUT was rejected; the cycle is counted and the host is delayed by cooldown.
 - `DIVERT`: the host was not attempted because of status, cohort, retry, cap or slot state.
 
-A session is 24 hours. The default cooldown is 60 seconds, and a per-host session budget is counted from completed cycles. The ledger is `arc_budget_ledger.json` under `--workdir`; `--fresh` starts a new session. The runner needs read/write on `Microsoft.HybridCompute/machines/runCommands` and read on the machine, plus Resource Graph query permission. The signed-in identity is whatever `az account get-access-token` returns; `--dry` still resolves the machine, reads the run-command list and writes the ledger, but performs no PUT or DELETE.
+A session is 24 hours. The default cooldown is 60 seconds, and a per-host session budget is counted from completed cycles. The ledger is `arc_budget_ledger.json` under `--workdir`; `--fresh` starts a new session. The runner needs read/write on `Microsoft.HybridCompute/machines/runCommands` and read on the machine, plus Resource Graph query permission. The signed-in identity is whatever `az account get-access-token` returns.
 
 ## Tests
 

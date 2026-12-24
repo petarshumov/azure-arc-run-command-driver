@@ -677,7 +677,7 @@ def cmd_metrics(a):
                 if isinstance(c[4], (int, float)):
                     runs.append(c[4])
     if not rows:
-        print("METRICS|none|no instrumented cycles (runs since v1.14.0 record pickup)")
+        print("METRICS|none|no instrumented cycles (older runs do not record pickup)")
         return
     def pct(v, p):
         v = sorted(v)
